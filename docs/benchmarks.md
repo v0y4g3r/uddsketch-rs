@@ -16,7 +16,7 @@ These are short Criterion smoke measurements used to validate implementation dir
 
 ```bash
 cargo bench --bench ingest -- --warm-up-time 0.2 --measurement-time 0.5 --sample-size 10
-RUSTFLAGS="-C target-cpu=native" cargo bench --features simd --bench ingest -- 8192 --warm-up-time 0.2 --measurement-time 0.5 --sample-size 10
+taskset -c 0 env RUSTFLAGS="-C target-cpu=native" cargo bench --features simd --bench ingest -- --warm-up-time 1 --measurement-time 3 --sample-size 30
 cargo bench --bench codec -- --warm-up-time 0.2 --measurement-time 0.5 --sample-size 10
 ```
 
@@ -32,14 +32,15 @@ Default build, 8192-value log-uniform mixed-sign workload:
 | Ordered `add` loop | ~84 µs | ~97.6 M values/s |
 | Ordered scalar `add_batch` | ~49.6 µs | ~165 M values/s |
 
-With `-C target-cpu=native`, explicitly separating scalar and SIMD paths:
+With `-C target-cpu=native`, CPU affinity fixed to CPU 0, vectorized safety masks, and delayed sign partitioning:
 
-| Implementation | Time | Throughput |
-|---|---:|---:|
-| Ordered scalar batch | ~39.7 µs | ~206 M values/s |
-| Ordered portable-SIMD batch | ~41.3 µs | ~198 M values/s |
+| Batch size | Ordered scalar batch | Ordered portable-SIMD batch | SIMD speedup |
+|---:|---:|---:|---:|
+| 32 | ~340 ns | ~259 ns | ~1.31x |
+| 1,024 | ~5.55 µs | ~5.01 µs | ~1.11x |
+| 8,192 | ~41.49 µs | ~39.42 µs | ~1.05x |
 
-The tested portable-SIMD polynomial and exact-boundary fallback did not beat LLVM's optimized scalar path for this distribution. Consequently, `add_batch` remains scalar by default and SIMD is explicit.
+A mapping-only diagnostic for 8,192 values measured ~24.14 µs scalar and ~23.87 µs SIMD. The AVX-512 logarithm approximation is substantially faster in isolation, but the unified key split and output writes consume most of that gain. SIMD now wins for this distribution, while `add_batch` remains scalar by default until gains are confirmed across deployment CPUs; SIMD remains available explicitly through `add_batch_simd`.
 
 ### Codec
 

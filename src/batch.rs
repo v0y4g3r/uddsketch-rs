@@ -8,6 +8,7 @@ const BATCH_THRESHOLD: usize = 32;
 /// Reusable scratch storage for batch ingestion.
 #[derive(Debug, Default)]
 pub struct BatchWorkspace {
+    tagged_keys: Vec<i64>,
     negative_keys: Vec<i64>,
     positive_keys: Vec<i64>,
     negative_runs: Vec<Bucket>,
@@ -16,6 +17,7 @@ pub struct BatchWorkspace {
 
 impl BatchWorkspace {
     fn clear(&mut self) {
+        self.tagged_keys.clear();
         self.negative_keys.clear();
         self.positive_keys.clear();
         self.negative_runs.clear();
@@ -24,13 +26,17 @@ impl BatchWorkspace {
 
     /// Returns heap bytes retained by the workspace.
     pub fn allocated_size(&self) -> usize {
-        (self.negative_keys.capacity() + self.positive_keys.capacity()) * size_of::<i64>()
+        (self.tagged_keys.capacity()
+            + self.negative_keys.capacity()
+            + self.positive_keys.capacity())
+            * size_of::<i64>()
             + (self.negative_runs.capacity() + self.positive_runs.capacity()) * size_of::<Bucket>()
     }
 
     /// Reduces every scratch buffer to at most `capacity` elements.
     pub fn shrink_to(&mut self, capacity: usize) {
         self.clear();
+        self.tagged_keys.shrink_to(capacity);
         self.negative_keys.shrink_to(capacity);
         self.positive_keys.shrink_to(capacity);
         self.negative_runs.shrink_to(capacity);
@@ -97,6 +103,7 @@ impl UddSketch {
             crate::mapping::simd::partition(
                 &self.mapping,
                 values,
+                &mut workspace.tagged_keys,
                 &mut workspace.negative_keys,
                 &mut workspace.positive_keys,
             )?

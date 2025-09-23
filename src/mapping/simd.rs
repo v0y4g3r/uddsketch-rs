@@ -1,5 +1,5 @@
-use std::simd::Simd;
 use std::simd::prelude::*;
+use std::simd::{Mask, Simd, StdFloat};
 
 use crate::mapping::Mapping;
 use crate::{BucketKey, Result};
@@ -12,81 +12,124 @@ const EXPONENT_MASK: u64 = 0x7ff;
 const LN_2_HIGH: f64 = 6.931_471_803_691_238e-1;
 const LN_2_LOW: f64 = 1.908_214_929_270_587_7e-10;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
+const TAGGED_NEGATIVE_INFINITY: i64 = i64::MIN;
+const TAGGED_ZERO: i64 = i64::MAX - 1;
+const TAGGED_POSITIVE_INFINITY: i64 = i64::MAX;
+
+struct Classification {
+    indices: Simd<i64, LANES>,
+    fallback: Mask<i64, LANES>,
+    zero: Mask<i64, LANES>,
+}
 
 pub(crate) fn partition(
     mapping: &Mapping,
     values: &[f64],
+    tagged: &mut Vec<i64>,
     negative: &mut Vec<i64>,
     positive: &mut Vec<i64>,
 ) -> Result<u64> {
-    let mut zero_count = 0_u64;
     let chunks = values.chunks_exact(LANES);
     let remainder = chunks.remainder();
+    let mut zero_count = 0_u64;
+    tagged.reserve(values.len());
+
     for chunk in chunks {
         let input = Simd::<f64, LANES>::from_slice(chunk);
-        let approximate_ln = approximate_ln_abs(input);
-        let approximate_coordinates = approximate_ln * Simd::splat(mapping.inv_ln_gamma);
-        let coordinates = approximate_coordinates.to_array();
-        for lane in 0..LANES {
-            emit_key(
-                mapping,
-                chunk[lane],
-                coordinates[lane],
-                negative,
-                positive,
-                &mut zero_count,
-            )?;
+        let classified = classify(mapping, input);
+        let exceptional = classified.fallback | classified.zero;
+        let safe_indices = exceptional.select(Simd::splat(0), classified.indices);
+        let negative_tags = (input.to_bits() >> Simd::splat(63)).cast::<i64>();
+        let mut tags = (safe_indices * Simd::splat(2) + negative_tags).to_array();
+        let zero_bits = classified.zero.to_bitmask();
+        zero_count += u64::from(zero_bits.count_ones());
+        for (lane, tag) in tags.iter_mut().enumerate() {
+            if zero_bits & (1 << lane) != 0 {
+                *tag = TAGGED_ZERO;
+            }
+        }
+
+        let mut fallback_bits = classified.fallback.to_bitmask();
+        while fallback_bits != 0 {
+            let lane = fallback_bits.trailing_zeros() as usize;
+            tags[lane] = tag_key(mapping.key(chunk[lane])?)
+                .expect("zero lanes are excluded from the fallback mask");
+            fallback_bits &= fallback_bits - 1;
+        }
+        tagged.extend_from_slice(&tags);
+    }
+
+    for &value in remainder {
+        match tag_key(mapping.key(value)?) {
+            Some(tag) => tagged.push(tag),
+            None => zero_count += 1,
         }
     }
-    for &value in remainder {
-        emit_scalar(mapping.key(value)?, negative, positive, &mut zero_count);
-    }
+    split_tagged(tagged, negative, positive);
     Ok(zero_count)
 }
 
-fn emit_key(
-    mapping: &Mapping,
-    value: f64,
-    approximate_coordinate: f64,
-    negative: &mut Vec<i64>,
-    positive: &mut Vec<i64>,
-    zero_count: &mut u64,
-) -> Result<()> {
-    let bits = value.to_bits();
-    let raw_exponent = (bits >> 52) & EXPONENT_MASK;
-    let coordinate_error = LN_ABSOLUTE_ERROR * mapping.inv_ln_gamma.abs()
-        + approximate_coordinate.abs() * f64::EPSILON * 8.0;
-    let boundary_distance = (approximate_coordinate - approximate_coordinate.round()).abs();
-    let needs_scalar = raw_exponent == 0
-        || raw_exponent == EXPONENT_MASK
-        || !approximate_coordinate.is_finite()
-        || coordinate_error >= 0.25
-        || boundary_distance <= coordinate_error;
+fn classify(mapping: &Mapping, input: Simd<f64, LANES>) -> Classification {
+    let bits = input.to_bits();
+    let raw_exponent = (bits >> Simd::splat(52)) & Simd::splat(EXPONENT_MASK);
+    let coordinates = approximate_ln_abs(input) * Simd::splat(mapping.inv_ln_gamma);
+    let coordinate_error = Simd::splat(LN_ABSOLUTE_ERROR * mapping.inv_ln_gamma.abs())
+        + coordinates.abs() * Simd::splat(f64::EPSILON * 8.0);
+    let boundary_distance = (coordinates - coordinates.round()).abs();
+    let zero = input.simd_eq(Simd::splat(0.0));
+    let special = raw_exponent.simd_eq(Simd::splat(0))
+        | raw_exponent.simd_eq(Simd::splat(EXPONENT_MASK))
+        | !coordinates.is_finite()
+        | coordinate_error.simd_ge(Simd::splat(0.25))
+        | boundary_distance.simd_le(coordinate_error);
 
-    let key = if needs_scalar {
-        mapping.key(value)?
-    } else {
-        let index = approximate_coordinate.ceil() as i64;
-        if value.is_sign_negative() {
-            BucketKey::Negative(index)
-        } else {
-            BucketKey::Positive(index)
-        }
-    };
-    emit_scalar(key, negative, positive, zero_count);
-    Ok(())
+    Classification {
+        indices: coordinates.ceil().cast::<i64>(),
+        fallback: special & !zero,
+        zero,
+    }
 }
 
-fn emit_scalar(
-    key: BucketKey,
-    negative: &mut Vec<i64>,
-    positive: &mut Vec<i64>,
-    zero_count: &mut u64,
-) {
+fn tag_key(key: BucketKey) -> Option<i64> {
     match key {
-        BucketKey::Negative(index) => negative.push(index),
-        BucketKey::Zero => *zero_count += 1,
-        BucketKey::Positive(index) => positive.push(index),
+        BucketKey::Zero => None,
+        BucketKey::Negative(crate::mapping::INFINITY_INDEX) => Some(TAGGED_NEGATIVE_INFINITY),
+        BucketKey::Positive(crate::mapping::INFINITY_INDEX) => Some(TAGGED_POSITIVE_INFINITY),
+        BucketKey::Negative(index) => Some(
+            index
+                .checked_mul(2)
+                .and_then(|tag| tag.checked_add(1))
+                .expect("finite bucket indices fit in a tagged i64"),
+        ),
+        BucketKey::Positive(index) => Some(
+            index
+                .checked_mul(2)
+                .expect("finite bucket indices fit in a tagged i64"),
+        ),
+    }
+}
+
+fn decode_tagged(tag: i64) -> BucketKey {
+    match tag {
+        TAGGED_NEGATIVE_INFINITY => BucketKey::Negative(crate::mapping::INFINITY_INDEX),
+        TAGGED_POSITIVE_INFINITY => BucketKey::Positive(crate::mapping::INFINITY_INDEX),
+        _ if tag & 1 == 0 => BucketKey::Positive(tag / 2),
+        _ => BucketKey::Negative((tag - 1) / 2),
+    }
+}
+
+fn split_tagged(tagged: &[i64], negative: &mut Vec<i64>, positive: &mut Vec<i64>) {
+    negative.reserve(tagged.len());
+    positive.reserve(tagged.len());
+    for &tag in tagged {
+        if tag == TAGGED_ZERO {
+            continue;
+        }
+        match decode_tagged(tag) {
+            BucketKey::Negative(index) => negative.push(index),
+            BucketKey::Positive(index) => positive.push(index),
+            BucketKey::Zero => unreachable!(),
+        }
     }
 }
 
@@ -111,4 +154,61 @@ fn approximate_ln_abs(input: Simd<f64, LANES>) -> Simd<f64, LANES> {
     let logarithm_mantissa = Simd::splat(2.0) * f * polynomial;
     let exponent = exponent.cast::<f64>();
     exponent * Simd::splat(LN_2_HIGH) + (logarithm_mantissa + exponent * Simd::splat(LN_2_LOW))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_classifier_keeps_ordinary_lanes_off_scalar_fallback() {
+        let mapping = Mapping::new(0.01).unwrap();
+        let values = [1.01, -1.01, 2.0, -2.0, 10.0, -10.0, 100.0, -100.0];
+        let classified = classify(&mapping, Simd::from_array(values));
+
+        assert_eq!(classified.fallback.to_bitmask(), 0);
+        assert_eq!(classified.zero.to_bitmask(), 0);
+        for (lane, value) in values.into_iter().enumerate() {
+            let expected = match mapping.key(value).unwrap() {
+                BucketKey::Negative(index) | BucketKey::Positive(index) => index,
+                BucketKey::Zero => unreachable!(),
+            };
+            assert_eq!(classified.indices[lane], expected);
+        }
+    }
+
+    #[test]
+    fn vector_classifier_falls_back_only_for_special_and_boundary_lanes() {
+        let mapping = Mapping::new(0.01).unwrap();
+        let boundary = mapping.gamma.powi(3);
+        let values = [
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from_bits(1),
+            boundary,
+            f64::NAN,
+            1.01,
+        ];
+        let classified = classify(&mapping, Simd::from_array(values));
+
+        assert_eq!(classified.zero.to_bitmask(), 0b0000_0011);
+        assert_eq!(classified.fallback.to_bitmask(), 0b0111_1100);
+    }
+
+    #[test]
+    fn tagged_keys_round_trip_every_bucket_kind() {
+        for key in [
+            BucketKey::Negative(-123),
+            BucketKey::Negative(456),
+            BucketKey::Positive(-123),
+            BucketKey::Positive(456),
+            BucketKey::Negative(crate::mapping::INFINITY_INDEX),
+            BucketKey::Positive(crate::mapping::INFINITY_INDEX),
+        ] {
+            assert_eq!(decode_tagged(tag_key(key).unwrap()), key);
+        }
+        assert_eq!(tag_key(BucketKey::Zero), None);
+    }
 }
