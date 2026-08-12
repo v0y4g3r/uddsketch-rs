@@ -753,6 +753,14 @@ dependencies = [
 [[package]]
 name = "uddsketch"
 version = "0.1.0"
+source = "git+https://github.com/timescale/timescaledb-toolkit.git?rev=ddcba39c2136db971a43eaffb204795c5896b067#ddcba39c2136db971a43eaffb204795c5896b067"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "uddsketch-rs"
+version = "0.1.0"
 dependencies = [
  "bincode",
  "crc32c",
@@ -762,16 +770,8 @@ dependencies = [
  "rand 0.10.2",
  "serde",
  "thiserror",
- "uddsketch 0.1.0 (git+https://github.com/timescale/timescaledb-toolkit.git?rev=ddcba39c2136db971a43eaffb204795c5896b067)",
+ "uddsketch",
  "vu128",
-]
-
-[[package]]
-name = "uddsketch"
-version = "0.1.0"
-source = "git+https://github.com/timescale/timescaledb-toolkit.git?rev=ddcba39c2136db971a43eaffb204795c5896b067#ddcba39c2136db971a43eaffb204795c5896b067"
-dependencies = [
- "serde",
 ]
 
 [[package]]

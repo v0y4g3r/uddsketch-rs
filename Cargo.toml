@@ -1,8 +1,16 @@
 [package]
-name = "uddsketch"
+name = "uddsketch-rs"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+description = "A compact, mergeable quantile sketch with a guaranteed relative-error bound (UDDSketch)"
+repository = "https://github.com/v0y4g3r/uddsketch-rs"
+readme = "README.md"
+keywords = ["quantile", "sketch", "percentile", "streaming", "uddsketch"]
+categories = ["algorithms", "data-structures"]
+
+[lib]
+name = "uddsketch"
 
 [features]
 default = []
