@@ -43,7 +43,7 @@ assert_eq!(UddSketch::decode(&encoded)?, sketch);
 
 `add_batch` uses the measured default scalar batch path. When built with nightly and `--features simd`, `add_batch_simd` explicitly selects portable SIMD classification and logarithm approximation. Lanes whose approximate logarithm may cross a bucket boundary fall back to scalar `f64::ln`, so bucket keys remain identical.
 
-The explicit API is intentional: after vectorizing the safety masks and delaying sign partitioning, portable SIMD is faster on the development Ryzen 9 9950X3D workload, but the gain depends on batch size and input distribution. Applications should benchmark their own deployment CPUs and workloads before selecting it.
+The explicit API is intentional: after vectorizing the safety masks and aggregating compact tagged-key ranges with dense counters, portable SIMD is faster on the development Ryzen 9 9950X3D workload, but the gain depends on batch size and input distribution. Sparse tag ranges fall back to an order-preserving sign split and comparison sort. Applications should benchmark their own deployment CPUs and workloads before selecting it.
 
 ```rust
 # #[cfg(feature = "simd")]
@@ -78,9 +78,9 @@ The following results compare TimescaleDB's per-value reference implementation w
 
 | Values | TimescaleDB `add_value` | Scalar `add_batch` | SIMD `add_batch_simd` | Scalar vs TimescaleDB | SIMD vs TimescaleDB |
 |---:|---:|---:|---:|---:|---:|
-| 32 | 878 ns | 354 ns | 260 ns | 2.48x | 3.37x |
-| 1,024 | 30.46 µs | 5.51 µs | 5.00 µs | 5.53x | 6.10x |
-| 8,192 | 246.09 µs | 41.08 µs | 39.45 µs | 5.99x | 6.24x |
+| 32 | 924 ns | 339 ns | 222 ns | 2.73x | 4.17x |
+| 1,024 | 31.90 µs | 5.61 µs | 4.12 µs | 5.69x | 7.74x |
+| 8,192 | 254.54 µs | 43.67 µs | 32.21 µs | 5.83x | 7.90x |
 
 Reproduce the comparison with:
 

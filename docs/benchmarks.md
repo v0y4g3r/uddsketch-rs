@@ -32,15 +32,15 @@ Default build, 8192-value log-uniform mixed-sign workload:
 | Ordered `add` loop | ~84 µs | ~97.6 M values/s |
 | Ordered scalar `add_batch` | ~49.6 µs | ~165 M values/s |
 
-With `-C target-cpu=native`, CPU affinity fixed to CPU 0, vectorized safety masks, and delayed sign partitioning:
+With `-C target-cpu=native`, CPU affinity fixed to CPU 0, vectorized safety masks, and dense aggregation of compact tagged-key ranges:
 
 | Batch size | Ordered scalar batch | Ordered portable-SIMD batch | SIMD speedup |
 |---:|---:|---:|---:|
-| 32 | ~340 ns | ~259 ns | ~1.31x |
-| 1,024 | ~5.55 µs | ~5.01 µs | ~1.11x |
-| 8,192 | ~41.49 µs | ~39.42 µs | ~1.05x |
+| 32 | ~339 ns | ~222 ns | ~1.53x |
+| 1,024 | ~5.61 µs | ~4.12 µs | ~1.36x |
+| 8,192 | ~43.67 µs | ~32.21 µs | ~1.36x |
 
-A mapping-only diagnostic for 8,192 values measured ~24.14 µs scalar and ~23.87 µs SIMD. The AVX-512 logarithm approximation is substantially faster in isolation, but the unified key split and output writes consume most of that gain. SIMD now wins for this distribution, while `add_batch` remains scalar by default until gains are confirmed across deployment CPUs; SIMD remains available explicitly through `add_batch_simd`.
+The SIMD mapper emits order-preserving tags. Compact finite tag spans are aggregated with dense counters in `O(n + range)` time, avoiding both sign-buffer writes and comparison sorting; sparse spans fall back to an order-preserving sign split and per-sign sort. An earlier direct whole-array comparison sort regressed to ~6.68 µs at 1,024 and ~63.30 µs at 8,192 because mixed signs destroyed the nearly sorted per-sign runs. The adaptive dense path retains exact scalar bucket semantics and improves larger-batch SIMD scaling. `add_batch` remains scalar by default until gains are confirmed across deployment CPUs; SIMD remains available explicitly through `add_batch_simd`.
 
 ### Codec
 

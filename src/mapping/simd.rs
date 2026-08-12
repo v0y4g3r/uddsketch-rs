@@ -15,8 +15,9 @@ const EXPONENT_MASK: u64 = 0x7ff;
 const LN_2_HIGH: f64 = 6.931_471_803_691_238e-1;
 const LN_2_LOW: f64 = 1.908_214_929_270_587_7e-10;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
+const TAG_OFFSET: i64 = 1 << 60;
 const TAGGED_NEGATIVE_INFINITY: i64 = i64::MIN;
-const TAGGED_ZERO: i64 = i64::MAX - 1;
+const TAGGED_ZERO: i64 = 0;
 const TAGGED_POSITIVE_INFINITY: i64 = i64::MAX;
 
 /// Vector classification result before exceptional lanes are repaired.
@@ -29,22 +30,17 @@ struct Classification {
     zero: Mask<i64, LANES>,
 }
 
-/// Partitions a batch into negative, zero, and positive bucket keys using SIMD.
+/// Maps a batch into one order-preserving tagged-key stream using SIMD.
 ///
-/// All scratch vectors must be empty. Normal finite lanes are classified and
-/// tagged entirely in vectors; only lanes selected by the fallback mask call
-/// the exact scalar mapper. The unified tagged stream is then split in one
-/// sequential pass. Key outputs are intentionally unsorted for the batch layer.
+/// `tagged` must be empty. Natural integer order of the tags is numeric bucket
+/// order: negative infinity, finite negatives, zero, finite positives, positive
+/// infinity. Normal finite lanes are classified entirely in vectors; only lanes
+/// selected by the fallback mask call the exact scalar mapper. Tags are left
+/// unsorted for the batch layer to sort and run-length encode directly.
 ///
-/// On error, scratch vectors may contain partial output, but the owning sketch is
-/// untouched; [`BatchWorkspace`](crate::BatchWorkspace) clears them before reuse.
-pub(crate) fn partition(
-    mapping: &Mapping,
-    values: &[f64],
-    tagged: &mut Vec<i64>,
-    negative: &mut Vec<i64>,
-    positive: &mut Vec<i64>,
-) -> Result<u64> {
+/// On error, `tagged` may contain partial output, but the owning sketch is
+/// untouched; [`BatchWorkspace`](crate::BatchWorkspace) clears it before reuse.
+pub(crate) fn partition(mapping: &Mapping, values: &[f64], tagged: &mut Vec<i64>) -> Result<u64> {
     let chunks = values.chunks_exact(LANES);
     let remainder = chunks.remainder();
     let mut zero_count = 0_u64;
@@ -55,8 +51,10 @@ pub(crate) fn partition(
         let classified = classify(mapping, input);
         let exceptional = classified.fallback | classified.zero;
         let safe_indices = exceptional.select(Simd::splat(0), classified.indices);
-        let negative_tags = (input.to_bits() >> Simd::splat(63)).cast::<i64>();
-        let mut tags = (safe_indices * Simd::splat(2) + negative_tags).to_array();
+        let positive_tags = safe_indices + Simd::splat(TAG_OFFSET);
+        let negative_tags = Simd::splat(-TAG_OFFSET) - safe_indices;
+        let negative = (input.to_bits() >> Simd::splat(63)).simd_eq(Simd::splat(1));
+        let mut tags = negative.select(negative_tags, positive_tags).to_array();
         let zero_bits = classified.zero.to_bitmask();
         zero_count += u64::from(zero_bits.count_ones());
         for (lane, tag) in tags.iter_mut().enumerate() {
@@ -81,7 +79,6 @@ pub(crate) fn partition(
             None => zero_count += 1,
         }
     }
-    split_tagged(tagged, negative, positive);
     Ok(zero_count)
 }
 
@@ -110,54 +107,52 @@ fn classify(mapping: &Mapping, input: Simd<f64, LANES>) -> Classification {
     }
 }
 
-/// Encodes a nonzero bucket into a compact signed/parity-tagged integer.
+/// Encodes a bucket so signed integer order equals numeric bucket order.
 ///
-/// Finite positive keys are even and finite negative keys are odd. Signed
-/// infinities use dedicated sentinels; zero is omitted and returned as `None`.
+/// [`TAG_OFFSET`] separates finite negative and positive domains around zero.
+/// Signed infinities use `i64` extrema. Zero is omitted from scalar remainders
+/// and represented by [`TAGGED_ZERO`] in full SIMD vectors.
 fn tag_key(key: BucketKey) -> Option<i64> {
     match key {
         BucketKey::Zero => None,
         BucketKey::Negative(crate::mapping::INFINITY_INDEX) => Some(TAGGED_NEGATIVE_INFINITY),
         BucketKey::Positive(crate::mapping::INFINITY_INDEX) => Some(TAGGED_POSITIVE_INFINITY),
         BucketKey::Negative(index) => Some(
-            index
-                .checked_mul(2)
-                .and_then(|tag| tag.checked_add(1))
-                .expect("finite bucket indices fit in a tagged i64"),
+            (-TAG_OFFSET)
+                .checked_sub(index)
+                .expect("finite negative bucket index fits in the tag domain"),
         ),
         BucketKey::Positive(index) => Some(
-            index
-                .checked_mul(2)
-                .expect("finite bucket indices fit in a tagged i64"),
+            TAG_OFFSET
+                .checked_add(index)
+                .expect("finite positive bucket index fits in the tag domain"),
         ),
     }
 }
 
-/// Reverses [`tag_key`] for every nonzero tag.
-fn decode_tagged(tag: i64) -> BucketKey {
+/// Reverses [`tag_key`] and the SIMD zero sentinel for every valid tag.
+pub(crate) fn decode_tagged(tag: i64) -> BucketKey {
     match tag {
         TAGGED_NEGATIVE_INFINITY => BucketKey::Negative(crate::mapping::INFINITY_INDEX),
+        TAGGED_ZERO => BucketKey::Zero,
         TAGGED_POSITIVE_INFINITY => BucketKey::Positive(crate::mapping::INFINITY_INDEX),
-        _ if tag & 1 == 0 => BucketKey::Positive(tag / 2),
-        _ => BucketKey::Negative((tag - 1) / 2),
+        _ if tag < 0 => BucketKey::Negative(-TAG_OFFSET - tag),
+        _ => BucketKey::Positive(tag - TAG_OFFSET),
     }
 }
 
-/// Splits unified tags into unsigned-by-sign index buffers in input order.
+/// Splits tags by sign while preserving relative input order within each sign.
 ///
-/// `TAGGED_ZERO` entries are skipped because their count is tracked separately.
-/// Output vectors must be empty and remain unsorted after this pass.
-fn split_tagged(tagged: &[i64], negative: &mut Vec<i64>, positive: &mut Vec<i64>) {
+/// This is the sparse-range fallback for batch aggregation. Zero tags are skipped
+/// because `partition` returns their count separately.
+pub(crate) fn split_tagged(tagged: &[i64], negative: &mut Vec<i64>, positive: &mut Vec<i64>) {
     negative.reserve(tagged.len());
     positive.reserve(tagged.len());
     for &tag in tagged {
-        if tag == TAGGED_ZERO {
-            continue;
-        }
         match decode_tagged(tag) {
             BucketKey::Negative(index) => negative.push(index),
+            BucketKey::Zero => {}
             BucketKey::Positive(index) => positive.push(index),
-            BucketKey::Zero => unreachable!(),
         }
     }
 }
@@ -240,17 +235,40 @@ mod tests {
     }
 
     #[test]
-    fn tagged_keys_round_trip_every_bucket_kind() {
-        for key in [
-            BucketKey::Negative(-123),
+    fn tagged_keys_sort_in_numeric_bucket_order() {
+        let keys = [
+            BucketKey::Negative(crate::mapping::INFINITY_INDEX),
             BucketKey::Negative(456),
+            BucketKey::Negative(-123),
+            BucketKey::Zero,
             BucketKey::Positive(-123),
             BucketKey::Positive(456),
-            BucketKey::Negative(crate::mapping::INFINITY_INDEX),
             BucketKey::Positive(crate::mapping::INFINITY_INDEX),
-        ] {
-            assert_eq!(decode_tagged(tag_key(key).unwrap()), key);
+        ];
+        let tags: Vec<_> = keys
+            .iter()
+            .copied()
+            .map(|key| tag_key(key).unwrap_or(TAGGED_ZERO))
+            .collect();
+
+        assert!(tags.windows(2).all(|pair| pair[0] < pair[1]));
+        for (&key, tag) in keys.iter().zip(tags) {
+            assert_eq!(decode_tagged(tag), key);
         }
-        assert_eq!(tag_key(BucketKey::Zero), None);
+    }
+
+    #[test]
+    fn minimum_error_finite_indices_fit_tag_domains() {
+        let mapping = Mapping::new(crate::mapping::MIN_ERROR).unwrap();
+        let (minimum, maximum) = mapping.finite_index_bounds();
+
+        for index in [minimum, maximum] {
+            let negative = tag_key(BucketKey::Negative(index)).unwrap();
+            let positive = tag_key(BucketKey::Positive(index)).unwrap();
+            assert!(TAGGED_NEGATIVE_INFINITY < negative && negative < 0);
+            assert!(0 < positive && positive < TAGGED_POSITIVE_INFINITY);
+            assert_eq!(decode_tagged(negative), BucketKey::Negative(index));
+            assert_eq!(decode_tagged(positive), BucketKey::Positive(index));
+        }
     }
 }
