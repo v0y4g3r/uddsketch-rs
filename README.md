@@ -99,3 +99,7 @@ These measurements describe this machine and workload, not portable performance 
 - `simd`: nightly portable SIMD mapper.
 - `crc32c`: optional payload checksum support.
 - `serde`: serialize/deserialize through the stable byte format.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
