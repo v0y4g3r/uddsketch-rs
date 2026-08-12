@@ -13,6 +13,7 @@ The algorithm follows the paper [UDDSketch: Accurate Tracking of Quantiles in Da
 - Borrowed validated views for allocation-free encoded quantile and rank queries.
 - Encoded merge without constructing a second owned sketch.
 - Optional CRC32C and serde integration.
+- **100% safe Rust:** this crate contains no unsafe code and enforces `#![forbid(unsafe_code)]`; dependencies may use unsafe internally.
 
 ## Usage
 
@@ -29,7 +30,7 @@ let encoded = sketch.encode()?;
 let borrowed = UddSketchRef::parse(&encoded)?;
 assert_eq!(borrowed.quantile(0.5)?, Some(median));
 assert_eq!(UddSketch::decode(&encoded)?, sketch);
-# Ok::<(), uddsketch::Error>(())
+Ok::<(), uddsketch::Error>(())
 ```
 
 ## Semantics
