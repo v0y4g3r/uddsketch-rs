@@ -16,6 +16,7 @@ pub struct BatchWorkspace {
 }
 
 impl BatchWorkspace {
+    /// Clears logical contents while retaining all scratch allocations for reuse.
     fn clear(&mut self) {
         self.tagged_keys.clear();
         self.negative_keys.clear();
@@ -70,6 +71,12 @@ impl UddSketch {
         self.add_batch_impl(values, workspace, false)
     }
 
+    /// Maps, sorts, run-length encodes, and merges one batch transactionally.
+    ///
+    /// All fallible work is applied to a clone and `self` is replaced only after
+    /// mapping, count arithmetic, merge, and any required compaction succeed.
+    /// For batches at or above [`BATCH_THRESHOLD`], the dominant cost is sorting
+    /// the signed key partitions: `O(n log n)` time and `O(n)` scratch space.
     fn add_batch_impl(
         &mut self,
         values: &[f64],
@@ -139,6 +146,10 @@ impl UddSketch {
         Ok(())
     }
 
+    /// Maps values exactly and appends nonzero indices to the signed key buffers.
+    ///
+    /// The caller must clear `workspace` first. Negative keys are not ordered yet;
+    /// zeroes are returned separately so they do not occupy scratch elements.
     fn partition_scalar(&self, values: &[f64], workspace: &mut BatchWorkspace) -> Result<u64> {
         let mut zero_count = 0_u64;
         for &value in values {
@@ -151,6 +162,11 @@ impl UddSketch {
         Ok(zero_count)
     }
 
+    /// Run-length encodes sorted bucket indices into `output`.
+    ///
+    /// Equal indices must be contiguous and `output` must be empty. The function
+    /// preserves the input order, which is descending for negative buckets and
+    /// ascending for positive buckets.
     fn aggregate_keys(keys: &[i64], output: &mut Vec<Bucket>) {
         for &index in keys {
             if let Some(last) = output.last_mut()

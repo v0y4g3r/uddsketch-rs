@@ -305,6 +305,10 @@ impl<'a> UddSketchRef<'a> {
 
 impl UddSketch {
     /// Merges a validated encoded sketch without constructing another owned sketch.
+    ///
+    /// Encoded sections are decoded and linearly merged into replacement bucket
+    /// vectors. All work is applied to a clone, so malformed input, incompatible
+    /// metadata, or overflow leaves `self` unchanged.
     pub fn merge_encoded(&mut self, input: &[u8]) -> Result<()> {
         let view = UddSketchRef::parse(input)?;
         if self.max_buckets.get() != view.header.max_buckets {
@@ -359,6 +363,11 @@ impl UddSketch {
     }
 }
 
+/// Linearly merges one owned partition with one encoded partition.
+///
+/// Encoded indices are compacted to the owned level as they stream in. Adjacent
+/// incoming buckets that collapse to one index are accumulated before merging,
+/// avoiding a complete decoded `BucketStore` allocation.
 fn merge_encoded_section(
     owned: &[Bucket],
     encoded: &[u8],
@@ -408,6 +417,10 @@ fn merge_encoded_section(
     Ok(output)
 }
 
+/// Merges one pending incoming bucket at the current owned cursor position.
+///
+/// Both inputs follow the same direction selected by `descending`; the cursor
+/// only moves forward, keeping the whole section merge linear.
 fn merge_one_bucket(
     output: &mut Vec<Bucket>,
     owned: &[Bucket],
@@ -441,11 +454,13 @@ fn merge_one_bucket(
     Ok(())
 }
 
+/// Compares indices according to a signed partition's storage order.
 fn index_order(left: i64, right: i64, descending: bool) -> std::cmp::Ordering {
     let order = left.cmp(&right);
     if descending { order.reverse() } else { order }
 }
 
+/// Projects an encoded index forward by `times` compaction levels.
 fn compact_index_times(mut index: i64, times: u8) -> i64 {
     for _ in 0..times {
         index = if index == crate::mapping::INFINITY_INDEX {
@@ -459,6 +474,10 @@ fn compact_index_times(mut index: i64, times: u8) -> i64 {
     index
 }
 
+/// Borrowing iterator over validated encoded buckets in numeric value order.
+///
+/// Items remain fallible as defense in depth, although construction through
+/// [`UddSketchRef::buckets`] has already validated the complete byte stream.
 pub struct EncodedBuckets<'a> {
     negative: SectionIter<'a>,
     zero: Option<u64>,
@@ -481,6 +500,7 @@ impl Iterator for EncodedBuckets<'_> {
     }
 }
 
+/// Stateful decoder for one delta-encoded signed bucket section.
 struct SectionIter<'a> {
     reader: Reader<'a>,
     remaining: usize,
@@ -490,6 +510,7 @@ struct SectionIter<'a> {
 }
 
 impl<'a> SectionIter<'a> {
+    /// Creates a decoder limited to exactly `remaining` entries.
     fn new(input: &'a [u8], remaining: usize, descending: bool) -> Self {
         Self {
             reader: Reader::new(input),
@@ -504,6 +525,10 @@ impl<'a> SectionIter<'a> {
 impl Iterator for SectionIter<'_> {
     type Item = Result<(i64, u64)>;
 
+    /// Decodes one entry and updates delta state only after success.
+    ///
+    /// A decode error terminates the iterator so callers cannot continue from an
+    /// unknown byte/state boundary.
     fn next(&mut self) -> Option<Self::Item> {
         if self.remaining == 0 {
             return None;
@@ -525,6 +550,10 @@ impl Iterator for SectionIter<'_> {
     }
 }
 
+/// Appends one ordered bucket section using index and count deltas.
+///
+/// The first index and count are absolute. Later indices use positive deltas in
+/// storage order, while count deltas use ZigZag before canonical prefix-varints.
 fn encode_section(output: &mut Vec<u8>, buckets: &[Bucket], descending: bool) -> Result<()> {
     let mut previous_index = None;
     let mut previous_count = None;
@@ -545,6 +574,7 @@ fn encode_section(output: &mut Vec<u8>, buckets: &[Bucket], descending: bool) ->
     Ok(())
 }
 
+/// Computes the exact encoded byte length of [`encode_section`] without writing.
 fn section_len(buckets: &[Bucket], descending: bool) -> usize {
     let mut previous_index = None;
     let mut previous_count = None;
@@ -566,6 +596,7 @@ fn section_len(buckets: &[Bucket], descending: bool) -> usize {
     len
 }
 
+/// Returns a strictly positive index delta in storage order.
 fn index_delta(previous: i64, current: i64, descending: bool) -> Result<u64> {
     let delta = if descending {
         previous as i128 - current as i128
@@ -580,6 +611,10 @@ fn index_delta(previous: i64, current: i64, descending: bool) -> Result<u64> {
     Ok(delta as u64)
 }
 
+/// Validates one complete section and returns its checked bucket-count sum.
+///
+/// Validation enforces canonical decoding, strict index order, attainable bucket
+/// indices, nonzero counts, and aggregate-count overflow safety.
 fn validate_section(
     reader: &mut Reader<'_>,
     count: usize,
@@ -607,6 +642,10 @@ fn validate_section(
     Ok(sum)
 }
 
+/// Decodes one absolute-or-delta index/count pair from `reader`.
+///
+/// The caller owns previous-entry state, allowing the same primitive to serve
+/// full validation, borrowed iteration, and streaming merge.
 fn decode_entry(
     reader: &mut Reader<'_>,
     previous_index: Option<i64>,

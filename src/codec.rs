@@ -11,6 +11,7 @@ pub struct EncodeOptions {
     pub checksum: bool,
 }
 
+/// Decoded fields of the fixed 48-byte little-endian wire header.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Header {
     pub flags: u8,
@@ -25,6 +26,7 @@ pub(crate) struct Header {
 }
 
 impl Header {
+    /// Writes the complete fixed header into a pre-sized output slice.
     pub(crate) fn write(self, output: &mut [u8]) {
         debug_assert!(output.len() >= HEADER_LEN);
         output[0..4].copy_from_slice(MAGIC);
@@ -41,6 +43,10 @@ impl Header {
         output[44..48].copy_from_slice(&self.checksum.to_le_bytes());
     }
 
+    /// Parses header fields and rejects unsupported versions, flags, or reserves.
+    ///
+    /// Payload length, checksum, counts, and mapping consistency are validated by
+    /// [`UddSketchRef::parse_with_limits`](crate::UddSketchRef::parse_with_limits).
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         if input.len() < HEADER_LEN {
             return Err(DecodeError::Truncated.into());
@@ -84,25 +90,36 @@ fn read_u64(input: &[u8], offset: usize) -> u64 {
     )
 }
 
+/// Appends the canonical prefix-varint encoding of `value`.
+///
+/// Encoding is provided by the `vu128` crate; format and implementation source:
+/// <https://github.com/jmillikin/rust-vu128>.
 pub(crate) fn put_varint(output: &mut Vec<u8>, value: u64) {
     let mut encoded = [0_u8; 9];
     let len = vu128::encode_u64(&mut encoded, value);
     output.extend_from_slice(&encoded[..len]);
 }
 
+/// Returns the number of bytes emitted by [`put_varint`] for `value`.
 pub(crate) fn varint_len(value: u64) -> usize {
     let mut encoded = [0_u8; 9];
     vu128::encode_u64(&mut encoded, value)
 }
 
+/// Maps signed integers so small magnitudes have small unsigned encodings.
+///
+/// This is the Protocol Buffers ZigZag mapping:
+/// <https://protobuf.dev/programming-guides/encoding/#signed-ints>.
 pub(crate) const fn zigzag_encode(value: i64) -> u64 {
     (value.wrapping_shl(1) ^ (value >> 63)) as u64
 }
 
+/// Reverses [`zigzag_encode`] for every `u64` bit pattern.
 pub(crate) const fn zigzag_decode(value: u64) -> i64 {
     ((value >> 1) as i64) ^ (-((value & 1) as i64))
 }
 
+/// Bounds-checked cursor over an encoded payload.
 #[derive(Clone, Copy)]
 pub(crate) struct Reader<'a> {
     input: &'a [u8],
@@ -118,6 +135,10 @@ impl<'a> Reader<'a> {
         self.position
     }
 
+    /// Reads one canonical `u64` prefix-varint and advances on success only.
+    ///
+    /// Although `vu128` accepts overlong encodings, this wire format rejects
+    /// them so each logical sketch has one canonical byte representation.
     pub(crate) fn read_varint(&mut self) -> Result<u64> {
         let first = *self
             .input
@@ -146,6 +167,7 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Enforces checksum flag/field consistency and verifies CRC32C when enabled.
 pub(crate) fn verify_checksum(header: Header, payload: &[u8]) -> Result<()> {
     if header.flags & FLAG_CRC32C == 0 {
         if header.checksum != 0 {

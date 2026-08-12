@@ -9,6 +9,9 @@ const LN_ABSOLUTE_ERROR: f64 = 1.0e-12;
 const MANTISSA_MASK: u64 = 0x000f_ffff_ffff_ffff;
 const ONE_BITS: u64 = 0x3ff0_0000_0000_0000;
 const EXPONENT_MASK: u64 = 0x7ff;
+// Split ln(2) constants from Sun fdlibm's e_log.c. The split reduces
+// cancellation when exponent * ln(2) is added back after range reduction:
+// https://netlib.org/fdlibm/e_log.c
 const LN_2_HIGH: f64 = 6.931_471_803_691_238e-1;
 const LN_2_LOW: f64 = 1.908_214_929_270_587_7e-10;
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
@@ -16,12 +19,25 @@ const TAGGED_NEGATIVE_INFINITY: i64 = i64::MIN;
 const TAGGED_ZERO: i64 = i64::MAX - 1;
 const TAGGED_POSITIVE_INFINITY: i64 = i64::MAX;
 
+/// Vector classification result before exceptional lanes are repaired.
 struct Classification {
+    /// Candidate exact indices for lanes not selected by `fallback` or `zero`.
     indices: Simd<i64, LANES>,
+    /// Lanes that require [`Mapping::key`] to preserve exact scalar semantics.
     fallback: Mask<i64, LANES>,
+    /// Positive and negative zero lanes, counted outside the tagged key stream.
     zero: Mask<i64, LANES>,
 }
 
+/// Partitions a batch into negative, zero, and positive bucket keys using SIMD.
+///
+/// All scratch vectors must be empty. Normal finite lanes are classified and
+/// tagged entirely in vectors; only lanes selected by the fallback mask call
+/// the exact scalar mapper. The unified tagged stream is then split in one
+/// sequential pass. Key outputs are intentionally unsorted for the batch layer.
+///
+/// On error, scratch vectors may contain partial output, but the owning sketch is
+/// untouched; [`BatchWorkspace`](crate::BatchWorkspace) clears them before reuse.
 pub(crate) fn partition(
     mapping: &Mapping,
     values: &[f64],
@@ -69,6 +85,10 @@ pub(crate) fn partition(
     Ok(zero_count)
 }
 
+/// Computes candidate indices plus zero and exact-scalar-fallback masks.
+///
+/// Subnormals, infinities, NaNs, non-finite approximations, uncertain error
+/// bounds, and coordinates close enough to an integer bucket boundary fall back.
 fn classify(mapping: &Mapping, input: Simd<f64, LANES>) -> Classification {
     let bits = input.to_bits();
     let raw_exponent = (bits >> Simd::splat(52)) & Simd::splat(EXPONENT_MASK);
@@ -90,6 +110,10 @@ fn classify(mapping: &Mapping, input: Simd<f64, LANES>) -> Classification {
     }
 }
 
+/// Encodes a nonzero bucket into a compact signed/parity-tagged integer.
+///
+/// Finite positive keys are even and finite negative keys are odd. Signed
+/// infinities use dedicated sentinels; zero is omitted and returned as `None`.
 fn tag_key(key: BucketKey) -> Option<i64> {
     match key {
         BucketKey::Zero => None,
@@ -109,6 +133,7 @@ fn tag_key(key: BucketKey) -> Option<i64> {
     }
 }
 
+/// Reverses [`tag_key`] for every nonzero tag.
 fn decode_tagged(tag: i64) -> BucketKey {
     match tag {
         TAGGED_NEGATIVE_INFINITY => BucketKey::Negative(crate::mapping::INFINITY_INDEX),
@@ -118,6 +143,10 @@ fn decode_tagged(tag: i64) -> BucketKey {
     }
 }
 
+/// Splits unified tags into unsigned-by-sign index buffers in input order.
+///
+/// `TAGGED_ZERO` entries are skipped because their count is tracked separately.
+/// Output vectors must be empty and remain unsorted after this pass.
 fn split_tagged(tagged: &[i64], negative: &mut Vec<i64>, positive: &mut Vec<i64>) {
     negative.reserve(tagged.len());
     positive.reserve(tagged.len());
@@ -133,6 +162,19 @@ fn split_tagged(tagged: &[i64], negative: &mut Vec<i64>, positive: &mut Vec<i64>
     }
 }
 
+/// Approximates `ln(abs(x))` for a vector of normal finite values.
+///
+/// Range reduction `x = 2^k * m` with `m` in `[1/sqrt(2), sqrt(2)]` and the
+/// split `ln(2)` reconstruction follow Sun fdlibm's `e_log.c`:
+/// <https://netlib.org/fdlibm/e_log.c>
+///
+/// For the reduced mantissa, `f = (m - 1) / (m + 1)` gives
+/// `ln(m) = 2 * (f + f^3/3 + f^5/5 + ...)`. This follows from the logarithm
+/// power series in NIST DLMF 4.6.1: <https://dlmf.nist.gov/4.6.E1>.
+///
+/// This crate's degree-21 SIMD series and exact scalar fallback near bucket
+/// boundaries are project-specific adaptations, not fdlibm's minimax
+/// polynomial. [`LN_ABSOLUTE_ERROR`] determines when fallback is required.
 fn approximate_ln_abs(input: Simd<f64, LANES>) -> Simd<f64, LANES> {
     let bits = input.abs().to_bits();
     let raw_exponent = ((bits >> Simd::splat(52)) & Simd::splat(EXPONENT_MASK)).cast::<i64>();

@@ -1,12 +1,17 @@
 use crate::mapping::INFINITY_INDEX;
 use crate::{BucketKey, Error, Result};
 
+/// One populated logarithmic bucket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bucket {
     pub(crate) index: i64,
     pub(crate) count: u64,
 }
 
+/// Sparse buckets kept in numeric value order without a hash table.
+///
+/// Negative indices are descending, positive indices are ascending, and zero
+/// is stored separately between them. Every vector contains unique indices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BucketStore {
     pub(crate) negative: Vec<Bucket>,
@@ -15,6 +20,7 @@ pub(crate) struct BucketStore {
 }
 
 impl BucketStore {
+    /// Increments one key while preserving the store's ordering invariants.
     pub(crate) fn increment(&mut self, key: BucketKey) -> Result<()> {
         match key {
             BucketKey::Negative(index) => Self::increment_sorted(&mut self.negative, index, true),
@@ -26,6 +32,7 @@ impl BucketStore {
         }
     }
 
+    /// Binary-searches a signed partition and increments or inserts its index.
     fn increment_sorted(buckets: &mut Vec<Bucket>, index: i64, descending: bool) -> Result<()> {
         let found = buckets.binary_search_by(|bucket| {
             let order = bucket.index.cmp(&index);
@@ -43,10 +50,15 @@ impl BucketStore {
         Ok(())
     }
 
+    /// Returns the number of populated buckets, counting nonempty zero once.
     pub(crate) fn len(&self) -> usize {
         self.negative.len() + usize::from(self.zero_count != 0) + self.positive.len()
     }
 
+    /// Linearly merges two stores with matching mapping/compaction metadata.
+    ///
+    /// Compatibility is checked by the sketch layer. The inputs are unchanged;
+    /// count overflow aborts before the returned store becomes observable.
     pub(crate) fn merge(&self, other: &Self) -> Result<Self> {
         Ok(Self {
             negative: Self::merge_buckets(&self.negative, &other.negative, true)?,
@@ -58,6 +70,7 @@ impl BucketStore {
         })
     }
 
+    /// Merges two unique, equally ordered bucket slices in `O(left + right)`.
     fn merge_buckets(left: &[Bucket], right: &[Bucket], descending: bool) -> Result<Vec<Bucket>> {
         let mut merged = Vec::with_capacity(left.len() + right.len());
         let (mut left_pos, mut right_pos) = (0, 0);
@@ -93,11 +106,16 @@ impl BucketStore {
         Ok(merged)
     }
 
+    /// Compacts both signed partitions by combining each adjacent index pair.
     pub(crate) fn compact(&mut self) {
         Self::compact_buckets(&mut self.negative);
         Self::compact_buckets(&mut self.positive);
     }
 
+    /// Rewrites one ordered partition in place at the next compaction level.
+    ///
+    /// The infinity sentinel remains fixed. Finite `i` maps to `ceil(i / 2)`;
+    /// adjacent mapped indices are coalesced without allocating another vector.
     fn compact_buckets(buckets: &mut Vec<Bucket>) {
         let mut write = 0;
         for read in 0..buckets.len() {
@@ -122,6 +140,7 @@ impl BucketStore {
         buckets.truncate(write);
     }
 
+    /// Iterates negative, zero, then positive buckets in numeric value order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (BucketKey, u64)> + '_ {
         let negative = self
             .negative

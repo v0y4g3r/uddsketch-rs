@@ -221,6 +221,10 @@ impl UddSketch {
     }
 }
 
+/// Computes the one-based nearest-rank target without converting `count` to `f64`.
+///
+/// Decomposing the binary64 quantile into an integer significand and power-of-two
+/// denominator preserves exact rank decisions when `count` exceeds `2^53`.
 fn nearest_rank(count: u64, quantile: f64) -> u64 {
     if quantile == 1.0 {
         return count;
@@ -242,6 +246,7 @@ fn nearest_rank(count: u64, quantile: f64) -> u64 {
     floor.saturating_add(1).min(count)
 }
 
+/// Orders bucket keys by represented numeric values, not enum discriminants.
 fn bucket_key_cmp(left: BucketKey, right: BucketKey) -> std::cmp::Ordering {
     use BucketKey::{Negative, Positive, Zero};
     match (left, right) {
