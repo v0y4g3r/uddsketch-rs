@@ -43,7 +43,7 @@ assert_eq!(UddSketch::decode(&encoded)?, sketch);
 
 `add_batch` uses the measured default scalar batch path. When built with nightly and `--features simd`, `add_batch_simd` explicitly selects portable SIMD classification and logarithm approximation. Lanes whose approximate logarithm may cross a bucket boundary fall back to scalar `f64::ln`, so bucket keys remain identical.
 
-The explicit API is intentional: on the development Ryzen 9 9950X3D workload, portable SIMD was slightly slower than optimized scalar batching. Applications should benchmark their distributions before selecting it.
+The explicit API is intentional: after vectorizing the safety masks and delaying sign partitioning, portable SIMD is faster on the development Ryzen 9 9950X3D workload, but the gain depends on batch size and input distribution. Applications should benchmark their own deployment CPUs and workloads before selecting it.
 
 ```rust
 # #[cfg(feature = "simd")]
@@ -72,7 +72,25 @@ RUSTFLAGS="-C target-cpu=native" cargo bench --features simd
 
 The benchmark groups cover ingestion, owned merge, encoding/decoding, encoded merge, and quantile queries. The codec benchmark also prints serialized sizes. Criterion HTML reports are written under `target/criterion`.
 
-Quick development measurements are documented in [`docs/benchmarks.md`](docs/benchmarks.md). They are indicative rather than portable guarantees.
+### Ingestion comparison
+
+The following results compare TimescaleDB's per-value reference implementation with this crate's scalar and SIMD batch APIs in the same Criterion run. Measurements used an AMD Ryzen 9 9950X3D pinned to CPU 0, `rustc 1.94.0-nightly` with `-C target-cpu=native`, 128 buckets, 1% initial error, and TimescaleDB Toolkit revision `ddcba39c2136db971a43eaffb204795c5896b067`. The mixed-sign log-uniform workload contains approximately 9.1% zeroes.
+
+| Values | TimescaleDB `add_value` | Scalar `add_batch` | SIMD `add_batch_simd` | Scalar vs TimescaleDB | SIMD vs TimescaleDB |
+|---:|---:|---:|---:|---:|---:|
+| 32 | 878 ns | 354 ns | 260 ns | 2.48x | 3.37x |
+| 1,024 | 30.46 µs | 5.51 µs | 5.00 µs | 5.53x | 6.10x |
+| 8,192 | 246.09 µs | 41.08 µs | 39.45 µs | 5.99x | 6.24x |
+
+Reproduce the comparison with:
+
+```bash
+taskset -c 0 env RUSTFLAGS="-C target-cpu=native" \
+  cargo bench --features simd --bench ingest -- \
+  --warm-up-time 1 --measurement-time 3 --sample-size 30
+```
+
+These measurements describe this machine and workload, not portable performance guarantees. Scalar `add_batch` remains the default; use `add_batch_simd` explicitly after benchmarking the target environment. More development measurements are documented in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Features
 
