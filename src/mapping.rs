@@ -9,13 +9,13 @@ const MAX_COMPACTIONS: u8 = 63;
 
 /// Logarithmic value-to-bucket mapping at one compaction level.
 ///
-/// `gamma` and `inv_ln_gamma` define bucket boundaries; `current_error` is
+/// `ln_gamma` and `inv_ln_gamma` define bucket boundaries; `current_error` is
 /// updated in lockstep whenever adjacent index pairs are compacted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Mapping {
     pub(crate) initial_error: f64,
     pub(crate) current_error: f64,
-    pub(crate) gamma: f64,
+    pub(crate) ln_gamma: f64,
     pub(crate) inv_ln_gamma: f64,
     pub(crate) compactions: u8,
 }
@@ -31,11 +31,12 @@ impl Mapping {
         // UDDSketch logarithmic mapping from Masson, Rim and Lee:
         // https://arxiv.org/abs/2004.08604
         let gamma = (1.0 + initial_error) / (1.0 - initial_error);
+        let ln_gamma = gamma.ln();
         Ok(Self {
             initial_error,
             current_error: initial_error,
-            gamma,
-            inv_ln_gamma: gamma.ln().recip(),
+            ln_gamma,
+            inv_ln_gamma: ln_gamma.recip(),
             compactions: 0,
         })
     }
@@ -55,11 +56,20 @@ impl Mapping {
             return Err(Error::TooManyCompactions);
         }
         self.compactions += 1;
-        // Squaring gamma merges adjacent logarithmic buckets; the corresponding
-        // alpha update is equations (3) and (4) in the UDDSketch paper:
-        // https://arxiv.org/abs/2004.08604
+        // Doubling ln_gamma merges adjacent logarithmic buckets; the
+        // corresponding alpha update is equations (3) and (4) in the
+        // UDDSketch paper: https://arxiv.org/abs/2004.08604
+        //
+        // Both chains are exact power-of-two scalings, so the key mapping
+        // (inv_ln_gamma) and bucket representatives (ln_gamma) stay
+        // self-consistent at every level within the constant 1-ulp reciprocal
+        // rounding from construction. Repeatedly squaring a stored gamma
+        // instead would accumulate one rounding per level and drift the two
+        // apart. Exact halving also keeps the level-k key of a value equal to
+        // k integer ceil-halving collapses of its level-0 key, so incremental
+        // and batched ingestion agree bit for bit.
+        self.ln_gamma *= 2.0;
         self.inv_ln_gamma *= 0.5;
-        self.gamma *= self.gamma;
         let alpha = self.current_error;
         self.current_error = 2.0 * alpha / (1.0 + alpha * alpha);
         Ok(())
@@ -120,9 +130,9 @@ impl Mapping {
 
     /// Finds a positive finite value that maps back to `index`, if one exists.
     fn attainable_value(&self, index: i64) -> Option<f64> {
-        let representative = self.gamma.powf(index as f64 - 1.0) * (1.0 + self.current_error);
-        let lower = self.gamma.powf(index as f64 - 1.0);
-        let upper = self.gamma.powf(index as f64);
+        let representative = self.representative(index);
+        let lower = ((index as f64 - 1.0) * self.ln_gamma).exp();
+        let upper = (index as f64 * self.ln_gamma).exp();
         [
             representative,
             representative.next_down(),
@@ -152,12 +162,19 @@ impl Mapping {
         }
     }
 
+    /// The nominal bucket representative `gamma^(index - 1) * (1 + alpha)`,
+    /// computed as `exp((index - 1) * ln_gamma) * (1 + alpha)`, mirroring the
+    /// reference C implementation's `exp(bid * log_gamma) * (1 - alpha)`.
+    fn representative(&self, index: i64) -> f64 {
+        ((index as f64 - 1.0) * self.ln_gamma).exp() * (1.0 + self.current_error)
+    }
+
     /// Builds a finite representative, recovering from overflow or edge rounding.
     ///
     /// The normal formula is used when it maps back to the same bucket; extreme
     /// buckets fall back to an attainable boundary candidate.
     fn finite_bucket_value(&self, index: i64) -> f64 {
-        let representative = self.gamma.powf(index as f64 - 1.0) * (1.0 + self.current_error);
+        let representative = self.representative(index);
         if representative.is_finite()
             && representative > 0.0
             && matches!(self.key(representative), Ok(BucketKey::Positive(candidate)) if candidate == index)
@@ -166,5 +183,46 @@ impl Mapping {
         }
         self.attainable_value(index)
             .unwrap_or_else(|| representative.clamp(f64::from_bits(1), f64::MAX))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test: compaction must keep ln_gamma and inv_ln_gamma on
+    /// exact power-of-two chains, so key() and bucket_value() stay consistent
+    /// and incremental ingestion matches k-step integer collapse bit for bit.
+    #[test]
+    fn compaction_scales_log_chains_exactly() {
+        let mut mapping = Mapping::new(0.01).unwrap();
+        let initial_ln = mapping.ln_gamma;
+        let initial_inv = mapping.inv_ln_gamma;
+        assert_eq!(initial_inv, initial_ln.recip());
+        for level in 1..=MAX_COMPACTIONS {
+            mapping.compact().unwrap();
+            let scale = 2.0_f64.powi(i32::from(level));
+            assert_eq!(mapping.ln_gamma, initial_ln * scale);
+            assert_eq!(mapping.inv_ln_gamma, initial_inv / scale);
+        }
+    }
+
+    /// The initial mapping already derives the reciprocal from ln(gamma);
+    /// compaction must not change that invariant at any level.
+    #[test]
+    fn key_mapping_and_bucket_value_stay_consistent_after_compactions() {
+        let mut mapping = Mapping::new(0.001).unwrap();
+        for _ in 0..10 {
+            mapping.compact().unwrap();
+            for index in -50..=50 {
+                let representative = mapping.bucket_value(BucketKey::Positive(index));
+                if representative.is_finite() && representative > 0.0 {
+                    assert_eq!(
+                        mapping.key(representative).unwrap(),
+                        BucketKey::Positive(index)
+                    );
+                }
+            }
+        }
     }
 }

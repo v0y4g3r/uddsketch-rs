@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn vector_classifier_falls_back_only_for_special_and_boundary_lanes() {
         let mapping = Mapping::new(0.01).unwrap();
-        let boundary = mapping.gamma.powi(3);
+        let boundary = (3.0 * mapping.ln_gamma).exp();
         let values = [
             0.0,
             -0.0,
