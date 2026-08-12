@@ -2,6 +2,8 @@
 
 A compact Rust implementation of [UDDSketch](https://arxiv.org/abs/2004.08604), a mergeable quantile sketch with a guaranteed relative-error bound.
 
+The algorithm follows the paper [UDDSketch: Accurate Tracking of Quantiles in Data Streams](https://arxiv.org/abs/2004.08604) by Italo Epicoco, Catiuscia Melle, Massimo Cafaro, Marco Pulimeno, and Giuseppe Morleo, and its [reference C implementation](https://github.com/cafaro/UDDSketch) (the collapsing-all store variant, where compaction maps every bucket index `i` to `ceil(i / 2)` and squares `gamma`).
+
 ## Highlights
 
 - Ordered sparse bucket vectors instead of a hash table and linked-list metadata.
