@@ -48,13 +48,13 @@ assert_eq!(UddSketch::decode(&encoded)?, sketch);
 The explicit API is intentional: after vectorizing the safety masks and aggregating compact tagged-key ranges with dense counters, portable SIMD is faster on the development Ryzen 9 9950X3D workload, but the gain depends on batch size and input distribution. Sparse tag ranges fall back to an order-preserving sign split and comparison sort. Applications should benchmark their own deployment CPUs and workloads before selecting it.
 
 ```rust
-# #[cfg(feature = "simd")]
-# fn run() -> Result<(), uddsketch::Error> {
-use uddsketch::UddSketch;
-let mut sketch = UddSketch::new(128, 0.01)?;
-sketch.add_batch_simd(&[1.0, 2.0, 3.0])?;
-# Ok(())
-# }
+#[cfg(feature = "simd")]
+fn run() -> Result<(), uddsketch::Error> {
+    use uddsketch::UddSketch;
+    let mut sketch = UddSketch::new(128, 0.01)?;
+    sketch.add_batch_simd(&[1.0, 2.0, 3.0])?;
+    Ok(())
+}
 ```
 
 ## Encoding
