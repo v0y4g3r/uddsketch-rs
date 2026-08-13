@@ -1,5 +1,8 @@
 # uddsketch
 
+[![CI](https://github.com/v0y4g3r/uddsketch-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/v0y4g3r/uddsketch-rs/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/uddsketch-rs.svg)](https://crates.io/crates/uddsketch-rs)
+
 A compact Rust implementation of [UDDSketch](https://arxiv.org/abs/2004.08604), a mergeable quantile sketch with a guaranteed relative-error bound.
 
 The algorithm follows the paper [UDDSketch: Accurate Tracking of Quantiles in Data Streams](https://arxiv.org/abs/2004.08604) by Italo Epicoco, Catiuscia Melle, Massimo Cafaro, Marco Pulimeno, and Giuseppe Morleo, and its [reference C implementation](https://github.com/cafaro/UDDSketch) (the collapsing-all store variant, where compaction maps every bucket index `i` to `ceil(i / 2)` and squares `gamma`).
