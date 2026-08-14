@@ -26,8 +26,10 @@ use uddsketch::{UddSketch, UddSketchRef};
 let mut sketch = UddSketch::new(128, 0.01)?;
 sketch.add_batch(&[1.0, 2.0, 3.0, 100.0])?;
 
+// The nearest-rank median of [1.0, 2.0, 3.0, 100.0] is the bucket
+// representative of 3.0, honoring the 1% relative-error guarantee.
 let median = sketch.quantile(0.5)?.unwrap();
-assert!(median > 0.0);
+assert_eq!(median, 2.9742334234767016);
 
 let encoded = sketch.encode()?;
 let borrowed = UddSketchRef::parse(&encoded)?;
