@@ -46,14 +46,14 @@ fn encoded_quantile_uses_exact_rank_above_f64_integer_precision() {
 
 #[test]
 fn encoded_queries_match_owned_queries() {
-    let sketch = sketch(&[-100.0, -10.0, -1.0, 0.0, 1.0, 10.0, 100.0], 128);
+    let sketch = sketch(&[-10.0, -10.0, -1.0, 0.0, 1.0, 10.0, 10.0, 10.0], 128);
     let encoded = sketch.encode().unwrap();
     let view = UddSketchRef::parse(&encoded).unwrap();
 
     for q in [0.0, 0.01, 0.5, 0.99, 1.0] {
         assert_eq!(view.quantile(q), sketch.quantile(q));
     }
-    for value in [-1_000.0, -10.0, 0.0, 10.0, 1_000.0] {
+    for value in [-100.0, -10.0, -1.0, 0.0, 1.0, 10.0, 100.0, f64::NAN] {
         assert_eq!(view.rank(value), sketch.rank(value));
     }
 }

@@ -41,16 +41,57 @@ fn quantiles_respect_relative_error() {
 }
 
 #[test]
-fn rank_handles_values_outside_and_inside_range() {
-    let mut sketch = UddSketch::new(50, 0.1).unwrap();
-    for value in 1..=10_000 {
-        sketch.add(value as f64 / 100.0).unwrap();
-    }
+fn rank_uses_the_midpoint_of_each_bucket() {
+    let mut sketch = UddSketch::new(128, 0.01).unwrap();
+    sketch.add_batch(&[-10.0, -1.0, 0.0, 1.0, 10.0]).unwrap();
 
-    assert_eq!(sketch.rank(-100.0).unwrap(), Some(0.0));
-    assert_eq!(sketch.rank(1_000.0).unwrap(), Some(1.0));
-    let median_rank = sketch.rank(50.0).unwrap().unwrap();
-    assert!((median_rank - 0.5).abs() < 0.1);
+    for (value, expected) in [
+        (-100.0, 0.0),
+        (-10.0, 0.1),
+        (-1.0, 0.3),
+        (0.0, 0.5),
+        (1.0, 0.7),
+        (10.0, 0.9),
+        (100.0, 1.0),
+    ] {
+        assert_eq!(sketch.rank(value).unwrap(), Some(expected), "value={value}");
+    }
+}
+
+#[test]
+fn rank_weights_the_matching_bucket_by_half_its_count() {
+    let mut sketch = UddSketch::new(128, 0.01).unwrap();
+    sketch
+        .add_batch(&[-10.0, -10.0, 0.0, 10.0, 10.0, 10.0])
+        .unwrap();
+
+    assert_eq!(sketch.rank(-10.0).unwrap(), Some(1.0 / 6.0));
+    assert_eq!(sketch.rank(0.0).unwrap(), Some(5.0 / 12.0));
+    assert_eq!(sketch.rank(10.0).unwrap(), Some(0.75));
+}
+
+#[test]
+fn rank_uses_compacted_bucket_midpoints() {
+    let mut sketch = UddSketch::new(128, 0.1).unwrap();
+    let gamma = (1.0 + sketch.initial_error()) / (1.0 - sketch.initial_error());
+    let values: Vec<_> = (1..=4)
+        .map(|index| gamma.powf(index as f64 - 0.5))
+        .collect();
+    sketch.add_batch(&values).unwrap();
+    sketch.compact().unwrap();
+
+    assert_eq!(sketch.rank(values[0]).unwrap(), Some(0.25));
+    assert_eq!(sketch.rank(values[1]).unwrap(), Some(0.25));
+    assert_eq!(sketch.rank(values[2]).unwrap(), Some(0.75));
+    assert_eq!(sketch.rank(values[3]).unwrap(), Some(0.75));
+}
+
+#[test]
+fn rank_rejects_nan_for_a_populated_sketch() {
+    let mut sketch = UddSketch::new(128, 0.01).unwrap();
+    sketch.add(1.0).unwrap();
+
+    assert!(matches!(sketch.rank(f64::NAN), Err(Error::InvalidInput(_))));
 }
 
 #[test]

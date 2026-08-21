@@ -31,9 +31,14 @@ sketch.add_batch(&[1.0, 2.0, 3.0, 100.0])?;
 let median = sketch.quantile(0.5)?.unwrap();
 assert_eq!(median, 2.9742334234767016);
 
+// Rank uses the midpoint of the matching bucket: two values are below 3.0,
+// and the bucket containing 3.0 contributes half its count.
+assert_eq!(sketch.rank(3.0)?, Some(0.625));
+
 let encoded = sketch.encode()?;
 let borrowed = UddSketchRef::parse(&encoded)?;
 assert_eq!(borrowed.quantile(0.5)?, Some(median));
+assert_eq!(borrowed.rank(3.0)?, Some(0.625));
 assert_eq!(UddSketch::decode(&encoded)?, sketch);
 Ok::<(), uddsketch::Error>(())
 ```
@@ -45,6 +50,7 @@ Ok::<(), uddsketch::Error>(())
 - NaN is rejected transactionally.
 - Positive and negative infinity are retained in dedicated signed infinity buckets.
 - Empty quantile and rank queries return `Ok(None)`.
+- `rank(value)` estimates the quantile rank of `value`; buckets below it contribute their full counts, while the bucket containing it contributes half its count because ordering within a bucket is not retained.
 - Merge requires identical maximum bucket count and bit-identical initial error.
 
 ## Batch and SIMD APIs

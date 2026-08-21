@@ -201,7 +201,36 @@ impl UddSketch {
         unreachable!("bucket counts must equal the sketch count")
     }
 
-    /// Estimates the quantile rank of `value`.
+    /// Estimates the quantile rank of `value` using bucket midpoints.
+    ///
+    /// UDDSketch retains a count for each bucket, but not the ordering of values
+    /// within a bucket. If buckets below `value` contain `below` values and the
+    /// bucket containing `value` has count `matching`, this method returns
+    /// `(below + matching / 2.0) / total`. Values that map to the same
+    /// bucket therefore have the same estimated rank.
+    ///
+    /// A query below every populated bucket returns `0.0`, and a query above
+    /// every populated bucket returns `1.0`. An empty sketch returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when `value` is NaN and the sketch is
+    /// non-empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uddsketch::UddSketch;
+    ///
+    /// let mut sketch = UddSketch::new(128, 0.01)?;
+    /// sketch.add_batch(&[1.0, 2.0, 3.0, 100.0])?;
+    ///
+    /// // Two values are below 3.0, and its bucket contributes half a count.
+    /// assert_eq!(sketch.rank(3.0)?, Some(0.625));
+    /// assert_eq!(sketch.rank(-1.0)?, Some(0.0));
+    /// assert_eq!(sketch.rank(1_000.0)?, Some(1.0));
+    /// # Ok::<(), uddsketch::Error>(())
+    /// ```
     pub fn rank(&self, value: f64) -> Result<Option<f64>> {
         if self.count == 0 {
             return Ok(None);
