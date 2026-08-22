@@ -273,6 +273,32 @@ impl<'a> UddSketchRef<'a> {
         unreachable!("validated bucket counts equal the sketch count")
     }
 
+    /// Estimates the quantile rank of `value` without decoding into an owned sketch.
+    ///
+    /// This has the same bucket-midpoint semantics as [`UddSketch::rank`]. A
+    /// bucket containing `matching` values contributes half its count after all
+    /// values in lower buckets. Values that map below or above every populated
+    /// bucket return `0.0` or `1.0`, respectively, and an empty sketch returns
+    /// `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when `value` is NaN and the sketch is
+    /// non-empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uddsketch::{UddSketch, UddSketchRef};
+    ///
+    /// let mut sketch = UddSketch::new(128, 0.01)?;
+    /// sketch.add_batch(&[1.0, 2.0, 3.0, 100.0])?;
+    /// let encoded = sketch.encode()?;
+    /// let view = UddSketchRef::parse(&encoded)?;
+    ///
+    /// assert_eq!(view.rank(3.0)?, Some(0.625));
+    /// # Ok::<(), uddsketch::Error>(())
+    /// ```
     pub fn rank(&self, value: f64) -> Result<Option<f64>> {
         if self.header.count == 0 {
             return Ok(None);

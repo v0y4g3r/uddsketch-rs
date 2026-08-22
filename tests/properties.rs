@@ -28,6 +28,30 @@ proptest! {
     }
 
     #[test]
+    fn rank_is_bounded_and_monotonic(
+        values in proptest::collection::vec(any::<f64>().prop_filter(
+            "UDDSketch rejects NaN",
+            |value| !value.is_nan(),
+        ), 1..256),
+        first_query in -1.0e300_f64..1.0e300,
+        second_query in -1.0e300_f64..1.0e300,
+    ) {
+        let mut sketch = UddSketch::new(64, 0.01).unwrap();
+        sketch.add_batch(&values).unwrap();
+        let (lower, upper) = if first_query <= second_query {
+            (first_query, second_query)
+        } else {
+            (second_query, first_query)
+        };
+
+        let lower_rank = sketch.rank(lower).unwrap().unwrap();
+        let upper_rank = sketch.rank(upper).unwrap().unwrap();
+        prop_assert!((0.0..=1.0).contains(&lower_rank));
+        prop_assert!((0.0..=1.0).contains(&upper_rank));
+        prop_assert!(lower_rank <= upper_rank);
+    }
+
+    #[test]
     fn merge_matches_concatenated_ingestion_without_forced_compaction(
         left in proptest::collection::vec(-1.0e6_f64..1.0e6, 0..64),
         right in proptest::collection::vec(-1.0e6_f64..1.0e6, 0..64),
