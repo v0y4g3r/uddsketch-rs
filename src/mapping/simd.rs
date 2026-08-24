@@ -41,8 +41,7 @@ struct Classification {
 /// On error, `tagged` may contain partial output, but the owning sketch is
 /// untouched; [`BatchWorkspace`](crate::BatchWorkspace) clears it before reuse.
 pub(crate) fn partition(mapping: &Mapping, values: &[f64], tagged: &mut Vec<i64>) -> Result<u64> {
-    let chunks = values.chunks_exact(LANES);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = values.as_chunks::<LANES>();
     let mut zero_count = 0_u64;
     tagged.reserve(values.len());
 
